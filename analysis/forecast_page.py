@@ -575,6 +575,93 @@ METHOD_EL = {"CATI": "τηλέφωνο", "MIXED": "τηλέφωνο και δι�
              "UNKNOWN": "μέθοδος άγνωστη"}
 
 
+def _vframe(ps, names, w, hgt, fs, lo, hi, ticks, fmt, left=3.2, right=0.6, top=0.8, bottom=8.5):
+    """Frame of the two dot charts: parties along the bottom (names turned 45 degrees), values up the side.
+    Returns (svg head, X(i) centre of party i, Y(value), column width)."""
+    L, R, T, B = left * fs, right * fs, (top if w > 400 else top + 2.5) * fs, (bottom if w > 400 else bottom + 2.5) * fs  # upright names on a phone are taller
+    X = lambda i: L + (i + 0.5) * (w - L - R) / len(ps)
+    Y = lambda v: T + (hgt - T - B) * (1 - (v - lo) / (hi - lo))
+    out = [f'<svg viewBox="0 0 {w} {hgt}" style="font-size:{fs}px" aria-hidden="true">']
+    for t in ticks:
+        out.append(f'<line class="grid" x1="{L:.1f}" x2="{w - R:.1f}" y1="{Y(t):.1f}" y2="{Y(t):.1f}"/>'
+                   f'<text class="ax-l" x="{L - 0.4 * fs:.1f}" y="{Y(t) + 0.35 * fs:.1f}" text-anchor="end">{fmt(t)}</text>')
+    for i, p in enumerate(ps):
+        rot = -45 if w > 400 else -90  # on a phone the columns are too close for slanted names, so they stand upright
+        x, y = X(i) + (0 if rot == -45 else 0.35 * fs), hgt - B + 0.9 * fs
+        out.append(f'<text class="ax-l" transform="rotate({rot} {x:.1f} {y:.1f})" x="{x:.1f}" y="{y:.1f}" text-anchor="end">{html.escape(names[p])}</text>')
+    return out, X, Y, (w - L - R) / len(ps)
+
+
+def models_shares_svg(M, names, order, w, fs=12):
+    """Three bars per party: the forecast, the share with the correction (A) and the share with the weights (B), each with its value above."""
+    ps = [p for p in order if p in M["base"]["shares"]]
+    ks = ("base", "coef", "weights")
+    top = 5 * (int(max(M[k]["shares"][p][1] for k in ks for p in ps) / 5) + 1)
+    hgt = (22 if w > 400 else 27) * fs
+    out, X, Y, cw = _vframe(ps, names, w, hgt, fs, 0, top, range(0, top + 1, 5), lambda t: f"{t}%", top=4.5)
+    bw, lf = min(1.1 * fs, cw * 0.3), (0.8 * fs if w > 400 else 0.9 * fs)  # on a phone only the forecast is written; the other two are in the table
+    for i, p in enumerate(ps):
+        c = colour(p)
+        tip = f'{names[p]}: πρόβλεψη {num(M["base"]["shares"][p][1])}%, Α {num(M["coef"]["shares"][p][1])}%, Β {num(M["weights"]["shares"][p][1])}%'
+        out.append(f'<g><title>{html.escape(tip)}</title>')
+        for j, (k, op) in enumerate(zip(ks, (1, 0.6, 0.3))):
+            v, x = M[k]["shares"][p][1], X(i) + (j - 1) * bw * 1.05
+            out.append(f'<rect x="{x - bw / 2:.1f}" y="{Y(v):.1f}" width="{bw:.1f}" height="{Y(0) - Y(v):.1f}" style="fill:{c};opacity:{op}"/>'
+                       + (f'<text class="ax-l" style="fill:var(--ink);font-size:{lf:.1f}px" transform="rotate(-90 {x + 0.33 * lf:.1f} {Y(v) - 0.4 * fs:.1f})" '
+                          f'x="{x + 0.33 * lf:.1f}" y="{Y(v) - 0.4 * fs:.1f}">{num(v)}%</text>' if w > 400 or j == 0 else ""))
+        out.append("</g>")
+    return "".join(out) + "</svg>"
+
+
+def models_coef_svg(d, shown, names, w, fs=12):
+    """Strip chart: one column per party, one dot per firm at the party's coefficient (1 = the firm was right on average)."""
+    firms = sorted(d["coef"][shown[0]])
+    vals = [d["coef"][p][f] for p in shown for f in firms]
+    lo, hi = min(min(vals), 0.9), max(max(vals), 1.1)
+    lo, hi = int(lo * 10) / 10, -int(-hi * 10) / 10
+    ticks = [round(lo + 0.1 * k, 1) for k in range(int(round((hi - lo) / 0.1)) + 1)]
+    out, X, Y, cw = _vframe(shown, names, w, (20 if w > 400 else 25) * fs, fs, lo, hi, ticks, num)
+    out.append(f'<line class="m151" x1="{X(0) - cw / 2:.1f}" x2="{X(len(shown) - 1) + cw / 2:.1f}" y1="{Y(1):.1f}" y2="{Y(1):.1f}"/>')
+    for i, p in enumerate(shown):
+        for k, f in enumerate(firms):
+            v = d["coef"][p][f]
+            dx = ((k % 3) - 1) * min(0.45 * fs, cw / 4)  # three lanes, so firms with the same value do not hide each other
+            out.append(f'<circle cx="{X(i) + dx:.1f}" cy="{Y(v):.1f}" r="{0.3 * fs:.1f}" style="fill:{colour(p)};opacity:.6"><title>'
+                       f'{html.escape(names[p])}, {html.escape(f.split("|")[0])}: {num(v, 2)}</title></circle>')
+    return "".join(out) + "</svg>"
+
+
+def models_prob_svg(M, probs, w, fs=12):
+    """Three bars per question (forecast, A, B), each as long as its probability."""
+    left, right, top, bottom = 0.6 * fs, 4 * fs, 0.2 * fs, 0.4 * fs
+    bh, gap, head = 0.9 * fs, 0.2 * fs, 1.5 * fs
+    grp = head + 3 * bh + 2 * gap + 0.9 * fs
+    hgt = top + grp * len(probs) + bottom
+    X = lambda v: left + v * (w - left - right)
+    out = [f'<svg viewBox="0 0 {w} {hgt:.0f}" style="font-size:{fs}px" aria-hidden="true">']
+    for t in (0, 0.5, 1):
+        out.append(f'<line class="grid" x1="{X(t):.1f}" x2="{X(t):.1f}" y1="{top:.1f}" y2="{hgt - bottom:.1f}"/>')
+    for i, (key, lab) in enumerate(probs):
+        y0 = top + grp * i
+        out.append(f'<text style="fill:var(--ink)" x="{left:.1f}" y="{y0 + 1.1 * fs:.1f}">{html.escape(lab)}</text>')
+        for j, (k, col) in enumerate((("base", "var(--mute)"), ("coef", "var(--ink-2)"), ("weights", "var(--ink)"))):
+            v, y = M[k]["rates"][key], y0 + head + j * (bh + gap)
+            out.append(f'<rect x="{X(0):.1f}" y="{y:.1f}" width="{max(X(v) - X(0), 1):.1f}" height="{bh:.1f}" rx="2" style="fill:{col}"/>'
+                       f'<text class="ax-l" x="{X(v) + 0.4 * fs:.1f}" y="{y + 0.78 * fs:.1f}">{pct(v)}</text>')
+    return "".join(out) + "</svg>"
+
+
+def two_sizes(fn, cap, *a):
+    """A figure drawn twice, wide for a desktop and narrow for a phone (the template shows one of them)."""
+    return f'<figure><div class="wide">{fn(*a, 640)}</div><div class="narrow">{fn(*a, 360)}</div><figcaption>{cap}</figcaption></figure>'
+
+
+MODEL_KEY = ('<ul class="legend"><li><i style="--c:var(--ink)"></i>πρόβλεψη</li><li><i style="--c:var(--ink);opacity:.6"></i>Α. διόρθωση</li>'
+             '<li><i style="--c:var(--ink);opacity:.3"></i>Β. βάρη</li></ul>')
+PROB_KEY = ('<ul class="legend"><li><i style="--c:var(--mute)"></i>πρόβλεψη</li><li><i style="--c:var(--ink-2)"></i>Α. διόρθωση</li>'
+            '<li><i style="--c:var(--ink)"></i>Β. βάρη</li></ul>')
+
+
 def models(names, order):
     """Chapter of the two other forecasts (forecast_models.py): polls corrected by each firm's, method's and party's past
     ballot / poll coefficient (A), and polls weighted by how close that firm and method fell for that party (B), beside the
@@ -619,14 +706,18 @@ def models(names, order):
             'σημαίνει ότι η δημοσκόπηση μετράει διπλά, βάρος 0,5 μισή.</p>'
             '<h3>Ποσοστά</h3><p class="note">Το πιθανότερο ποσοστό και, σε παρένθεση, το εύρος όπου πέφτει 8 φορές στις 10, '
             'για εκλογές σήμερα.</p>'
-            f'<div class="wrap"><table>{head}<tbody>{rows}</tbody></table></div>'
-            f'<h3>Έδρες και πιθανότητες</h3><div class="wrap"><table>{head}<tbody>{seat_rows}{prob_rows}</tbody></table></div>'
+            + two_sizes(models_shares_svg, 'Κάθε κόμμα έχει τρεις στήλες: την πρόβλεψη, το ποσοστό με τη διόρθωση και το ποσοστό με τα βάρη. Πάνω από τις στήλες είναι το ποσοστό (στο κινητό μόνο της πρόβλεψης).', M, names, [p for p in order if p in M["base"]["shares"]])
+            + MODEL_KEY
+            + f'<div class="wrap"><table>{head}<tbody>{rows}</tbody></table></div>'
+            '<h3>Έδρες και πιθανότητες</h3>' + two_sizes(models_prob_svg, 'Η πιθανότητα κάθε ενδεχομένου, για εκλογές σήμερα.', M, probs) + PROB_KEY
+            + f'<div class="wrap"><table>{head}<tbody>{seat_rows}{prob_rows}</tbody></table></div>'
             f'<p class="note">Οι διαφορές από την πρόβλεψη είναι μικρές μπροστά στα εύρη. {moved}Η μέθοδος έρευνας αλλάζει '
             'τους συντελεστές λίγο: για τα μεγάλα κόμματα έως 2% πάνω ή κάτω, για μερικά μικρότερα έως 8%. Τα κόμματα '
             'χωρίς προηγούμενες εκλογές (ΕΛΑΣ, Ελπίδα, Συμμαχία Ελλήνων) μένουν όπως στην πρόβλεψη. Η διόρθωση φέρνει μαζί και λάθη '
             'που έκαναν όλες οι εταιρείες μαζί σε μία εκλογή και δεν είναι βέβαιο ότι θα ξαναγίνουν. Δεν μετράμε τις ευρωεκλογές: '
             'και στις τρεις (2014, 2019, 2024) το κόμμα της κυβέρνησης πήρε λιγότερα από τις δημοσκοπήσεις, ενώ στις εθνικές '
             'εκλογές αυτό δεν έγινε σταθερά. Οι έδρες είναι οι εθνικές, χωρίς κατανομή στις περιφέρειες.</p>'
+            + '<h3>Πόσο έπεσαν έξω οι εταιρείες</h3>' + two_sizes(models_coef_svg, 'Κάθε τελεία είναι μια εταιρεία. Στο 1 η εταιρεία έπεσε μέσα κατά μέσο όρο· πάνω από το 1 το κόμμα πήρε στην κάλπη περισσότερα από όσα έδειχνε, κάτω από το 1 λιγότερα.', d, shown, names)
             + fold('Συντελεστής / βάρος κάθε εταιρείας που δημοσκοπεί σήμερα',
                    '<p class="note">Με τη μέθοδο της τελευταίας της δημοσκόπησης. Πρώτος αριθμός ο συντελεστής της διόρθωσης, δεύτερος '
                    'το βάρος.</p>' f'<div class="wrap"><table>{k_head}<tbody>{k_rows}</tbody></table></div>'))
